@@ -33,8 +33,8 @@
                 <option value="street">Street Spot</option>
                 <option value="skatepark">Skatepark</option>
                 <option value="diy">DIY Space</option>
-                <option value="street">Flatland</option>
-                <option value="street">Hill</option>
+                <option value="Flatland">Flatland</option>
+                <option value="Hill">Hill</option>
             </select>
 
             <div class="form-actions">
@@ -127,7 +127,7 @@ const calculateDistance = (lat1, lng1, lat2, lng2) => {
 };
 
 // Check if a nearby spot exists within the radius threshold
-const NEARBY_RADIUS_KM = 0.1; // 50 meters
+const NEARBY_RADIUS_KM = 0.1; // 100 meters
 
 const findNearbySpot = (lat, lng) => {
     return mockSpots.value.find(spot => {
