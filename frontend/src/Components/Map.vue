@@ -6,17 +6,9 @@
             <div class="spot-header">
                 <h3>🛹 {{ selectedSpot.name }}</h3>
 
-                <button 
-                class="fav-toggle-btn" 
-                :class="{ 'is-active': isFavourited(selectedSpot) }"
-                @click="toggleFavourite(selectedSpot)"
-                title="Toggle Favorite"
-                >
-                {{ isFavourited(selectedSpot) ? '★' : '☆' }}
-                </button>
             </div>
 
-            <p><strong>Type:</strong> {{ selectedSpot.type }}</p>
+              <p><strong>Type:</strong> {{ SPOT_TYPE_LABELS[selectedSpot.type] }}</p>
             <button class="directions-btn" @click="showDirectionsToast">🧭 Directions</button>
             <button class="close-btn" @click="selectedSpot = null">Close Details</button>
         </div>
@@ -29,12 +21,11 @@
             <input type="text" placeholder="e.g., Marble 3-Stair" v-model="pendingSpotName" />
 
             <label>Type</label>
-            <select>
+            <select v-model="pendingSpotType">
                 <option value="street">Street Spot</option>
                 <option value="skatepark">Skatepark</option>
-                <option value="diy">DIY Space</option>
-                <option value="Flatland">Flatland</option>
-                <option value="Hill">Hill</option>
+                <option value="flatland">Flatland</option>
+                <option value="hill">Hill</option>
             </select>
 
             <div class="form-actions">
@@ -49,20 +40,33 @@
     </div>
 </template>
 
-<script setup>
-import { ref, onMounted, onUnmounted } from "vue";
+<script setup lang="ts">
+import { ref, shallowRef, onMounted, onUnmounted } from "vue";
 import maplibregl from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
+import { SAMPLE_SPOTS } from "@/data/sampleSpots";
+import {
+  calculateDistanceKm,
+  createUserSpotId,
+  findNearbySpot as findNearby,
+  NEARBY_RADIUS_KM,
+  SPOT_TYPE_LABELS,
+  validateSpotDraft,
+  type Spot,
+  type SpotType,
+  type UserSpot,
+} from "@/domain/spots";
 
 // DOM element reference
-const mapContainer = ref(null);
-const mapInstance = ref(null);
-const selectedSpot = ref(null);
+const mapContainer = ref<HTMLElement | null>(null);
+const mapInstance = shallowRef<InstanceType<typeof maplibregl.Map> | null>(null);
+const selectedSpot = ref<Spot | null>(null);
 
 // new spot reference
-const pendingSpotCoords = ref(null);
-const pendingSpotName = ref(null);
-let previewMarker = null;
+const pendingSpotCoords = ref<{ lng: number; lat: number } | null>(null);
+const pendingSpotName = ref("");
+const pendingSpotType = ref<SpotType>("street");
+let previewMarker: InstanceType<typeof maplibregl.Marker> | null = null;
 
 // Toast notification state
 const toast = ref({
@@ -72,7 +76,7 @@ const toast = ref({
 });
 
 // Function to show toast notification
-const showToast = (message, type = 'info', duration = 3000) => {
+const showToast = (message: string, type = 'info', duration = 3000) => {
     toast.value = { visible: true, message, type };
     setTimeout(() => {
         toast.value.visible = false;
@@ -84,61 +88,17 @@ const showDirectionsToast = () => {
     showToast('In-app navigation coming soon!', 'info');
 };
 
-// Mock Database Array (Simulating your future Supabase data)
-// TODO: Replace with API call -> fetchSpots() to load from Supabase on mount
-const mockSpots = ref([
-    {
-        id: 1,
-        name: "Southbank Skatepark",
-        lat: 51.5065,
-        lng: -0.116,
-        type: "Park",
-    },
-    {
-        id: 2,
-        name: "Under-Bridge Ledge",
-        lat: 51.5074,
-        lng: -0.1278,
-        type: "Street Ledge",
-    },
-    {
-        id: 3,
-        name: "Bay Sixty 6",
-        lat: 51.519,
-        lng: -0.211,
-        type: "Indoor Park",
-    },
-]);
+// Temporary in-memory list; user spots move to IndexedDB in Phase 2.
+const mockSpots = ref<Spot[]>([...SAMPLE_SPOTS]);
 
-const favouriteSpotIds = ref([1]); // Mock user favorites (IDs of spots)
-
-// Haversine formula: Calculate distance between two coordinates in kilometers
-const calculateDistance = (lat1, lng1, lat2, lng2) => {
-    const R = 6371; // Earth's radius in km
-    const dLat = (lat2 - lat1) * Math.PI / 180;
-    const dLng = (lng2 - lng1) * Math.PI / 180;
-    
-    const a = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-              Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
-              Math.sin(dLng / 2) * Math.sin(dLng / 2);
-    
-    const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-    return R * c; // Distance in km
-};
-
-// Check if a nearby spot exists within the radius threshold
-const NEARBY_RADIUS_KM = 0.1; // 100 meters
-
-const findNearbySpot = (lat, lng) => {
-    return mockSpots.value.find(spot => {
-        const distance = calculateDistance(lat, lng, spot.lat, spot.lng);
-        return distance <= NEARBY_RADIUS_KM;
-    });
-};
+const findNearbySpot = (lat: number, lng: number) =>
+  findNearby(mockSpots.value, lat, lng);
 
 // function to cancel adding new spot - clear pending marker and reset state
 const cancelAddSpot = () => {
-    pendingSpotCoords.value = null
+  pendingSpotCoords.value = null;
+  pendingSpotName.value = "";
+  pendingSpotType.value = "street";
     if (previewMarker) {
         previewMarker.remove();
         previewMarker = null;
@@ -148,17 +108,38 @@ const cancelAddSpot = () => {
 // mock function save spot
 // TODO: replace with API call -> saveNewSpot(pendingSpotCoords.value, formData)
 const mockSaveSpot = () => {
-    const newSpot = {
-        id: Date.now(),
-        name: pendingSpotName.value,
-        lat: pendingSpotCoords.value.lat,
-        lng: pendingSpotCoords.value.lng,
-        type: "Street",
-    }
+  if (!pendingSpotCoords.value) return;
+
+  const draft = {
+    name: pendingSpotName.value,
+    type: pendingSpotType.value,
+    lat: pendingSpotCoords.value.lat,
+    lng: pendingSpotCoords.value.lng,
+  };
+  const validationErrors = validateSpotDraft(draft);
+  if (validationErrors.length > 0) {
+    showToast(validationErrors[0] ?? "Please check the spot details.", "info");
+    return;
+  }
+
+  const nearbySpot = findNearbySpot(draft.lat, draft.lng);
+  if (nearbySpot && !window.confirm(
+    `“${nearbySpot.name}” is within ${Math.round(NEARBY_RADIUS_KM * 1000)} m. Save another spot here?`,
+  )) {
+    return;
+  }
+
+  const newSpot: UserSpot = {
+    id: createUserSpotId(),
+    ...draft,
+    name: draft.name.trim(),
+    description: "",
+    source: "user",
+  };
 
     mockSpots.value.push(newSpot);
 
-    const el = document.createElement('div')
+  const el = document.createElement('div');
     el.className = "custom-marker";
     el.innerHTML = "📍";
     el.style.fontSize = '24px';
@@ -167,46 +148,34 @@ const mockSaveSpot = () => {
         selectedSpot.value = newSpot;
     });
 
-    new maplibregl.Marker({ element: el })
-    .setLngLat([newSpot.lng, newSpot.lat])
-    .addTo(mapInstance.value);
+    if (mapInstance.value) {
+      new maplibregl.Marker({ element: el })
+        .setLngLat([newSpot.lng, newSpot.lat])
+        .addTo(mapInstance.value);
+    }
 
     cancelAddSpot();
 }
 
-// helper function - check if current spot is in favourites list
-const isFavourited = (spot) => {
-    if (!spot) return false;
-    return favouriteSpotIds.value.includes(spot.id);
-};
-
-const toggleFavourite = (spot) => {
-    if (!spot) return;
-    if (isFavourited(spot)) {
-        favouriteSpotIds.value = favouriteSpotIds.value.filter(id => id !== spot.id);
-        console.log(`Removed spot ${spot.name} from favourites`);
-    } else {
-        favouriteSpotIds.value.push(spot.id);
-        console.log(`Added spot ${spot.name} to favourites`);
-    }
-}
-
 onMounted(() => {
+  if (!mapContainer.value) return;
+
     // Initialize the MapLibre Map
-    mapInstance.value = new maplibregl.Map({
+  const map = new maplibregl.Map({
         container: mapContainer.value,
         style: 'https://basemaps.cartocdn.com/gl/positron-gl-style/style.json', // CartoDB positron style
         center: [-0.1278, 51.5074], // [lng, lat] Defaulting to London area
         zoom: 12,
     });
+    mapInstance.value = map;
 
     // Add standard navigation controls (zoom/rotate buttons)
-    mapInstance.value.addControl(
+    map.addControl(
         new maplibregl.NavigationControl(),
         "top-right",
     );
     // Add Geolocation control to track and center on the user's phone GPS
-    mapInstance.value.addControl(
+    map.addControl(
     new maplibregl.GeolocateControl({
         positionOptions: {
         enableHighAccuracy: true
@@ -234,11 +203,11 @@ onMounted(() => {
         // Instantiate and anchor the marker to the map instance
         new maplibregl.Marker({ element: el })
             .setLngLat([spot.lng, spot.lat])
-            .addTo(mapInstance.value);
+          .addTo(map);
     });
 
     // Capture long presses / clicks on the empty map to register new coordinates
-    mapInstance.value.on("click", (e) => {
+    map.on("click", (e) => {
         console.log(
             `Map clicked at: Lng: ${e.lngLat.lng}, Lat: ${e.lngLat.lat}`,
         );
@@ -247,27 +216,24 @@ onMounted(() => {
         
         // Check for nearby existing spot
         const nearbySpot = findNearbySpot(lat, lng);
-        
-        if (nearbySpot) {
-            // Nearby spot found - show it instead of add form
-            selectedSpot.value = nearbySpot;
-            console.log(`Found nearby spot: ${nearbySpot.name} (${(calculateDistance(lat, lng, nearbySpot.lat, nearbySpot.lng) * 1000).toFixed(0)}m away)`);
-            
-            // Clear any pending form or preview marker
-            pendingSpotCoords.value = null;
-            if (previewMarker) {
-                previewMarker.remove();
-                previewMarker = null;
-            }
-        } else {
-            // No nearby spot - proceed with add form
-            pendingSpotCoords.value = { lng, lat };
+        selectedSpot.value = null;
+        pendingSpotCoords.value = { lng, lat };
 
-            if (previewMarker) previewMarker.remove();
-        
-            previewMarker = new maplibregl.Marker({ color: '#f4757'})
-            .setLngLat([lng, lat])
-            .addTo(mapInstance.value);
+        if (previewMarker) previewMarker.remove();
+
+        previewMarker = new maplibregl.Marker({ color: '#f4757d' })
+          .setLngLat([lng, lat])
+          .addTo(map);
+
+        if (nearbySpot) {
+          const distanceMeters = Math.round(
+            calculateDistanceKm(lat, lng, nearbySpot.lat, nearbySpot.lng) * 1000,
+          );
+          showToast(
+            `${nearbySpot.name} is nearby (${distanceMeters} m). You can still add another spot.`,
+            "info",
+            5000,
+          );
         }
     });
 });
@@ -372,7 +338,6 @@ onUnmounted(() => {
   box-sizing: border-box;
 }
 
-/* Layout adjustment to place name and star side-by-side */
 .spot-header {
   display: flex;
   align-items: center;
@@ -383,39 +348,6 @@ onUnmounted(() => {
 .spot-header h3 {
   margin: 0;
   font-size: 1rem;
-}
-
-/* Base Star Button Styling */
-.fav-toggle-btn {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  width: 36px;
-  height: 36px;
-  background: rgba(59, 130, 246, 0.08);
-  border: 1px solid rgba(59, 130, 246, 0.22);
-  border-radius: 10px;
-  font-size: 18px;
-  cursor: pointer;
-  color: #3b82f6;
-  transition: transform 0.1s ease, color 0.15s ease, background-color 0.15s ease, border-color 0.15s ease;
-  padding: 0;
-  line-height: 1;
-  box-sizing: border-box;
-}
-
-.fav-toggle-btn:hover {
-  transform: scale(1.08);
-  background: rgba(59, 130, 246, 0.12);
-}
-
-/* Active Gold Star State */
-.fav-toggle-btn.is-active {
-  color: #f59e0b;
-  border-color: rgba(245, 158, 11, 0.3);
-  background: rgba(245, 158, 11, 0.12);
-  text-shadow: 0 0 4px rgba(245, 158, 11, 0.3);
 }
 
 .close-btn {
@@ -573,12 +505,6 @@ select:focus {
 
   .spot-header h3 {
     font-size: 0.95rem;
-  }
-
-  .fav-toggle-btn {
-    width: 32px;
-    height: 32px;
-    font-size: 16px;
   }
 
   .spot-card button,
