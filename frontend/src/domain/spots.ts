@@ -39,6 +39,8 @@ export const SPOT_TYPE_LABELS: Record<SpotType, string> = {
 };
 
 export const NEARBY_RADIUS_KM = 0.1;
+export const SPOT_DETAILS_RADIUS_KM = 0.5;
+export const NEARBY_SUGGESTION_RADIUS_KM = 1;
 
 export function isSpotType(value: unknown): value is SpotType {
   return typeof value === "string" && SPOT_TYPES.some((type) => type === value);
@@ -95,7 +97,16 @@ export function findNearbySpot<T extends Pick<Spot, "lat" | "lng">>(
   lng: number,
   radiusKm = NEARBY_RADIUS_KM,
 ): T | undefined {
-  return spots.find(
-    (spot) => calculateDistanceKm(lat, lng, spot.lat, spot.lng) <= radiusKm,
-  );
+  let nearestSpot: T | undefined;
+  let nearestDistance = radiusKm;
+
+  for (const spot of spots) {
+    const distance = calculateDistanceKm(lat, lng, spot.lat, spot.lng);
+    if (distance <= nearestDistance) {
+      nearestSpot = spot;
+      nearestDistance = distance;
+    }
+  }
+
+  return nearestSpot;
 }

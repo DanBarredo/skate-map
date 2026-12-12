@@ -10,10 +10,17 @@
 
               <p><strong>Type:</strong> {{ SPOT_TYPE_LABELS[selectedSpot.type] }}</p>
             <button class="directions-btn" @click="showDirectionsToast">🧭 Directions</button>
+              <button
+                v-if="pendingSpotCoords"
+                class="add-nearby-btn"
+                @click="continueAddingSpot"
+              >
+                Add a new spot at my selected location
+              </button>
             <button class="close-btn" @click="selectedSpot = null">Close Details</button>
         </div>
 
-        <div v-if="pendingSpotCoords" class="add-spot-form">
+            <div v-if="pendingSpotCoords && !selectedSpot" class="add-spot-form">
             <h3>Save spot?</h3>
             <p class="coords-display">Lat: {{ pendingSpotCoords.lat.toFixed(4) }}, Lng: {{ pendingSpotCoords.lng.toFixed(4) }}</p>
             
@@ -34,8 +41,15 @@
             </div>
         </div>
 
-        <div v-if="toast.visible" class="toast" :class="toast.type">
-            {{ toast.message }}
+        <div v-if="toast.visible" class="toast" :class="toast.type" role="status" aria-live="polite">
+          <span>{{ toast.message }}</span>
+          <button
+            v-if="toast.actionSpot"
+            class="toast-action"
+            @click="openNearbySpotDetails"
+          >
+            {{ toast.actionSpot.name }}
+          </button>
         </div>
     </div>
 </template>
@@ -50,6 +64,8 @@ import {
   createUserSpotId,
   findNearbySpot as findNearby,
   NEARBY_RADIUS_KM,
+  NEARBY_SUGGESTION_RADIUS_KM,
+  SPOT_DETAILS_RADIUS_KM,
   SPOT_TYPE_LABELS,
   validateSpotDraft,
   type Spot,
@@ -72,15 +88,54 @@ let previewMarker: InstanceType<typeof maplibregl.Marker> | null = null;
 const toast = ref({
     visible: false,
     message: '',
-    type: 'info'
+  type: 'info',
+  actionSpot: null as Spot | null,
 });
+let toastTimeout: ReturnType<typeof setTimeout> | undefined;
 
 // Function to show toast notification
 const showToast = (message: string, type = 'info', duration = 3000) => {
-    toast.value = { visible: true, message, type };
-    setTimeout(() => {
+  if (toastTimeout) clearTimeout(toastTimeout);
+  toast.value = { visible: true, message, type, actionSpot: null };
+  toastTimeout = setTimeout(() => {
         toast.value.visible = false;
     }, duration);
+};
+
+const showNearbySpotToast = (spot: Spot, distanceMeters: number) => {
+  if (toastTimeout) clearTimeout(toastTimeout);
+  toast.value = {
+    visible: true,
+    message: `Existing spot ${distanceMeters} m away. View its details:`,
+    type: 'info',
+    actionSpot: spot,
+  };
+  toastTimeout = setTimeout(() => {
+    toast.value.visible = false;
+  }, 7000);
+};
+
+const openNearbySpotDetails = () => {
+  if (!toast.value.actionSpot) return;
+  selectedSpot.value = toast.value.actionSpot;
+  toast.value.visible = false;
+};
+
+const continueAddingSpot = () => {
+  selectedSpot.value = null;
+};
+
+const showSpotDetails = (spot: Spot) => {
+  if (toastTimeout) clearTimeout(toastTimeout);
+  selectedSpot.value = spot;
+  pendingSpotCoords.value = null;
+  pendingSpotName.value = "";
+  pendingSpotType.value = "street";
+  if (previewMarker) {
+    previewMarker.remove();
+    previewMarker = null;
+  }
+  toast.value.visible = false;
 };
 
 // Show toast for directions feature (coming soon)
@@ -91,8 +146,8 @@ const showDirectionsToast = () => {
 // Temporary in-memory list; user spots move to IndexedDB in Phase 2.
 const mockSpots = ref<Spot[]>([...SAMPLE_SPOTS]);
 
-const findNearbySpot = (lat: number, lng: number) =>
-  findNearby(mockSpots.value, lat, lng);
+const findNearbySpot = (lat: number, lng: number, radiusKm = NEARBY_RADIUS_KM) =>
+  findNearby(mockSpots.value, lat, lng, radiusKm);
 
 // function to cancel adding new spot - clear pending marker and reset state
 const cancelAddSpot = () => {
@@ -144,8 +199,9 @@ const mockSaveSpot = () => {
     el.innerHTML = "📍";
     el.style.fontSize = '24px';
     el.style.cursor = "pointer";
-    el.addEventListener('click', () => {
-        selectedSpot.value = newSpot;
+    el.addEventListener('click', (event) => {
+      event.stopPropagation();
+        showSpotDetails(newSpot);
     });
 
     if (mapInstance.value) {
@@ -196,8 +252,9 @@ onMounted(() => {
         el.style.cursor = "pointer";
 
         // Listen to clicks on the marker to update Vue state
-        el.addEventListener("click", () => {
-            selectedSpot.value = spot;
+        el.addEventListener("click", (event) => {
+          event.stopPropagation();
+          showSpotDetails(spot);
         });
 
         // Instantiate and anchor the marker to the map instance
@@ -208,6 +265,9 @@ onMounted(() => {
 
     // Capture long presses / clicks on the empty map to register new coordinates
     map.on("click", (e) => {
+      if (toastTimeout) clearTimeout(toastTimeout);
+      toast.value.visible = false;
+      toast.value.actionSpot = null;
         console.log(
             `Map clicked at: Lng: ${e.lngLat.lng}, Lat: ${e.lngLat.lat}`,
         );
@@ -215,31 +275,38 @@ onMounted(() => {
         const { lng, lat } = e.lngLat;
         
         // Check for nearby existing spot
-        const nearbySpot = findNearbySpot(lat, lng);
+        const nearbySpot = findNearbySpot(lat, lng, NEARBY_SUGGESTION_RADIUS_KM);
+        const distanceKm = nearbySpot
+            ? calculateDistanceKm(lat, lng, nearbySpot.lat, nearbySpot.lng)
+            : Infinity;
+
+        if (previewMarker) {
+            previewMarker.remove();
+            previewMarker = null;
+        }
+
+        if (nearbySpot && distanceKm <= SPOT_DETAILS_RADIUS_KM) {
+            showSpotDetails(nearbySpot);
+            return;
+        }
+
         selectedSpot.value = null;
         pendingSpotCoords.value = { lng, lat };
-
-        if (previewMarker) previewMarker.remove();
-
+        pendingSpotName.value = "";
+        pendingSpotType.value = "street";
         previewMarker = new maplibregl.Marker({ color: '#f4757d' })
-          .setLngLat([lng, lat])
-          .addTo(map);
+            .setLngLat([lng, lat])
+            .addTo(map);
 
-        if (nearbySpot) {
-          const distanceMeters = Math.round(
-            calculateDistanceKm(lat, lng, nearbySpot.lat, nearbySpot.lng) * 1000,
-          );
-          showToast(
-            `${nearbySpot.name} is nearby (${distanceMeters} m). You can still add another spot.`,
-            "info",
-            5000,
-          );
+        if (nearbySpot && distanceKm <= NEARBY_SUGGESTION_RADIUS_KM) {
+            showNearbySpotToast(nearbySpot, Math.round(distanceKm * 1000));
         }
     });
 });
 
 // Clean up map resources on component unmount to prevent memory leaks
 onUnmounted(() => {
+  if (toastTimeout) clearTimeout(toastTimeout);
     if (mapInstance.value) {
         mapInstance.value.remove();
     }
@@ -366,6 +433,22 @@ onUnmounted(() => {
   background: #2563eb;
 }
 
+.add-nearby-btn {
+  width: 100%;
+  padding: 10px 12px;
+  background: #e0f2fe;
+  color: #075985;
+  border: 1px solid #7dd3fc;
+  border-radius: 10px;
+  cursor: pointer;
+  font-weight: 700;
+  box-sizing: border-box;
+}
+
+.add-nearby-btn:hover {
+  background: #bae6fd;
+}
+
 .directions-btn {
   width: 100%;
   padding: 10px 12px;
@@ -459,7 +542,29 @@ select:focus {
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25);
   z-index: 20;
   max-width: 90vw;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
   animation: slideUp 0.3s ease;
+}
+
+.toast-action {
+  padding: 4px 2px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.toast-action:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 3px;
+  border-radius: 3px;
 }
 
 @keyframes slideUp {
@@ -508,6 +613,7 @@ select:focus {
   }
 
   .spot-card button,
+  .add-nearby-btn,
   .close-btn,
   .save-btn,
   .cancel-btn {
