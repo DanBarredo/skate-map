@@ -1,22 +1,32 @@
-from sqlmodel import SQLModel, Field, Relationship
-import datetime
-from typing import TYPE_CHECKING, Optional
+"""Favourite model with composite primary key (user_id, spot_id) (§7)."""
 
-if TYPE_CHECKING:
-    from app.modules.users.models import User
-    from app.modules.spots.models import Spot
+import uuid
+from datetime import datetime
 
-class Favourite(SQLModel, table=True):
-    """Database Table for User Favourites"""
-    __tablename__: str = "favourites" # type: ignore
+from sqlalchemy import DateTime, ForeignKey, func
+from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.orm import Mapped, mapped_column
 
-    id: int = Field(default=None, primary_key=True)
-    user_id: int = Field(default=None, foreign_key="users.id")
-    spot_id: int = Field(default=None, foreign_key="spots.id")
-    created_at: datetime.datetime = Field(
-        default_factory=datetime.datetime.now,
+from app.database import Base
+
+
+class Favourite(Base):
+    """User-to-spot favourite mapping (§7)."""
+
+    __tablename__ = "favourites"
+
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        primary_key=True,
     )
-
-    # Relationships
-    user: Optional["User"] = Relationship(back_populates="favourites")
-    spot: Optional["Spot"] = Relationship()
+    spot_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("spots.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    )

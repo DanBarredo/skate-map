@@ -1,80 +1,58 @@
+"""FastAPI application factory for SkateMap."""
+
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from fastapi import FastAPI
+
+from fastapi import APIRouter, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from slowapi import Limiter
+from slowapi.util import get_remote_address
 
-from app.config import get_settings
-from app.database import init_db
-
-from starlette.middleware.sessions import SessionMiddleware
-from starlette_admin.contrib.sqlmodel import Admin
-
-from app.admin.auth import SettingsAuthProvider
-from app.admin.views import register_admin_views
-from app.database import engine
+from app.config import Settings, get_settings
+from app.core.errors import register_exception_handlers
+from app.core.logging import RequestContextMiddleware, configure_logging
+from app.database import dispose_engine
 
 
-
-def create_app() -> FastAPI:
-    settings = get_settings()
+def create_app(settings: Settings | None = None) -> FastAPI:
+    """Create and configure the FastAPI application instance."""
+    cfg = settings or get_settings()
+    configure_logging(cfg.log_level)
 
     @asynccontextmanager
-    async def lifespan(app: FastAPI):
-        # Initialize the database on startup
-        init_db()
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         yield
+        await dispose_engine()
 
-    app = FastAPI(title="Skate Map", debug=settings.debug, lifespan=lifespan)
+    app = FastAPI(
+        title="SkateMap API",
+        version="0.1.0",
+        debug=cfg.debug,
+        lifespan=lifespan,
+    )
 
+    limiter = Limiter(
+        key_func=get_remote_address,
+        enabled=cfg.rate_limit_enabled,
+    )
+    app.state.limiter = limiter
+
+    app.add_middleware(RequestContextMiddleware)
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=settings.cors_origins_list,
+        allow_origins=cfg.cors_origins_list,
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
     )
 
-    app.add_middleware(
-        SessionMiddleware,
-        secret_key=settings.jwt_secret_key,
-        https_only=False,  # Set to True in production with HTTPS
-    )
+    register_exception_handlers(app)
 
-    # Register starlette-admin views
-    admin = Admin(
-        engine=engine,
-        title="Skate Map Admin",
-        auth_provider=SettingsAuthProvider()
-    )
-
-    register_admin_views(admin)
-    admin.mount_to(app)
-
-    try:
-        # Include routers for spots module
-        from app.modules.spots.routes import router as spots_router
-        app.include_router(spots_router, prefix="/spots", tags=["Spots"])
-    except Exception:
-        pass
-
-    try:
-        # Include routes for users module
-        from app.modules.users.routes import router as users_router
-        app.include_router(users_router, prefix="/users", tags=["Users"])
-    except Exception:
-        pass
-
-    try:
-        # Include routes for favourites module
-        from app.modules.favourites.routes import router as favourites_router
-        app.include_router(favourites_router, prefix="/favourites", tags=["Favourites"])
-    except Exception:
-        pass
+    # Versioned API router (§8); FR modules mount here incrementally.
+    v1_router = APIRouter(prefix="/v1")
+    app.include_router(v1_router)
 
     return app
 
+
 app = create_app()
-
-if __name__ == "__main__":
-    import uvicorn
-    uvicorn.run(app, host="0.0.0", port=8000, reload=True)
-
