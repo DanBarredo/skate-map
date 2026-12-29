@@ -2,6 +2,7 @@
 
 from functools import lru_cache
 
+from pydantic import ValidationInfo, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -13,6 +14,7 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         case_sensitive=False,
         extra="ignore",
+        hide_input_in_errors=True,
     )
 
     # Database (pooled URL for API; direct URL for Alembic migrations on Neon)
@@ -43,6 +45,21 @@ class Settings(BaseSettings):
     # Spatial query guards
     max_viewport_limit: int = 200
     max_bbox_degrees: float = 2.0
+
+    @field_validator("database_url", "database_direct_url")
+    @classmethod
+    def validate_asyncpg_scheme(cls, value: str | None, info: ValidationInfo) -> str | None:
+        """Require the asyncpg driver scheme and never echo credentials in errors."""
+        if value is None:
+            return None
+        if value == "" and info.field_name == "database_direct_url":
+            return None
+        if not value.startswith("postgresql+asyncpg://"):
+            scheme = value.split("://", 1)[0] if "://" in value else "<missing scheme>"
+            raise ValueError(
+                f"{info.field_name} must use the 'postgresql+asyncpg://' scheme (got {scheme!r})."
+            )
+        return value
 
     @property
     def cors_origins_list(self) -> list[str]:

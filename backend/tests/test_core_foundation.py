@@ -3,6 +3,7 @@
 import pytest
 from fastapi import APIRouter, HTTPException, Request
 from httpx import ASGITransport, AsyncClient
+from pydantic import ValidationError
 
 from app.config import Settings
 from app.core.errors import ConflictError, ForbiddenError, NotFoundError, UnauthorizedError
@@ -26,6 +27,46 @@ def test_settings_cors_and_direct_url_fallback() -> None:
         database_direct_url="postgresql+asyncpg://u:p@direct/db",
     )
     assert cfg_direct.effective_direct_database_url == "postgresql+asyncpg://u:p@direct/db"
+
+    cfg_empty_direct = Settings(
+        database_url="postgresql+asyncpg://u:p@pooler/db",
+        database_direct_url="",
+    )
+    assert cfg_empty_direct.database_direct_url is None
+    assert cfg_empty_direct.effective_direct_database_url == "postgresql+asyncpg://u:p@pooler/db"
+
+
+@pytest.mark.parametrize(
+    ("field", "bad_url", "expected_fragment"),
+    [
+        ("database_url", "postgresql://user:supersecret@localhost/db", "'postgresql'"),
+        ("database_url", "postgres://user:supersecret@localhost/db", "'postgres'"),
+        (
+            "database_url",
+            "postgresql+psycopg2://user:supersecret@localhost/db",
+            "'postgresql+psycopg2'",
+        ),
+        ("database_url", "supersecret-no-scheme", "'<missing scheme>'"),
+        ("database_url", "", "'<missing scheme>'"),
+        ("database_direct_url", "postgresql://user:supersecret@direct/db", "'postgresql'"),
+        (
+            "database_direct_url",
+            "postgresql+psycopg2://user:supersecret@direct/db",
+            "'postgresql+psycopg2'",
+        ),
+    ],
+)
+def test_settings_rejects_non_asyncpg_database_urls(
+    field: str, bad_url: str, expected_fragment: str
+) -> None:
+    kwargs: dict[str, str] = {"database_url": "postgresql+asyncpg://u:p@localhost/db"}
+    kwargs[field] = bad_url
+    with pytest.raises(ValidationError) as exc_info:
+        Settings(**kwargs)
+    message = str(exc_info.value)
+    assert "postgresql+asyncpg://" in message
+    assert expected_fragment in message
+    assert "supersecret" not in message
 
 
 @pytest.mark.asyncio
